@@ -3,6 +3,7 @@
   "backend": "scale_rae",
   "model": {
     "repository": "nyu-visionx/Scale-RAE-Qwen7B_DiT9.8B",
+    "revision": "0e27c3386041492e84bceac17c742efde039cc4c",
     "weights_included": false
   },
   "generation": {

@@ -102,7 +102,7 @@ sparse = LoopConfig(
     start_frac=0.0,
     end_frac=0.5,
     token_operator="sparse",
-    token_domain="image_prefix_only",
+    token_domain="all_tokens",
     selector="random",
     selection_ratio=0.5,
 )
@@ -154,7 +154,13 @@ python scripts/prepare_benchmark.py \
 
 Use `--max-prompts 2` for a preflight. Omit it for the standard paper split.
 The standard snapshots contain 553 GenEval, 1,065 DPG-Bench, and 800 GenEval2
-prompts; every method uses one image per prompt and seed 42.
+prompts. Each benchmark run uses one image per prompt at a fixed seed. The
+default is 42. For DiT2.4B and the RAEv2 proxy in Tables 1 and 2, repeat
+generation and scoring with seeds 42, 43, and 44. Supply `--seed 43` and
+`--seed 44` with separate plan and output paths, and pass the same seed to
+the evaluator exporter. Keep the sparse routing seed fixed across runs.
+DiT9.8B, Figure 1, and the original ablations use seed 42. Figure 1 uses
+its own layer range and schedule as listed in `data/figure_1_points.csv`.
 
 ## 6. Diffusers generation entry point
 
@@ -189,14 +195,15 @@ python scripts/run_diffusers.py \
   --records /tmp/pixart_geneval_records.jsonl
 ```
 
-For each prompt, the entry point resets a CPU generator to seed 42, rebinds the
+For each prompt, the entry point resets a CPU generator to the resolved seed, rebinds the
 outer-step tracker, writes `promptNNNNN.png`, and appends a self-contained
 record with the fully resolved configuration. Existing images or records are
 never overwritten.
 
 ## 7. Models, prompts, and evaluators
 
-The public model identifiers are in `configs/*.json`. Obtain checkpoints using
+The public model identifiers and pinned revisions, where specified, are in
+`configs/*.json`. Obtain checkpoints using
 the official backend tooling or point the loader at a local snapshot. This
 archive intentionally excludes pretrained weights, benchmark images, generated
 answers, evaluator outputs, and credentials.
@@ -243,7 +250,34 @@ reports absolute values and baseline deltas, and omits percentage deltas for
 ImageReward as required by the paper protocol.
 
 Generate every benchmark image with the matching resolved config, run the
-official evaluators, and compare aggregate scores with `data/*.csv`. Hardware
-timing includes generation plus device synchronization, but excludes model
-loading, tokenization, decoding, and file writing. Compare absolute latency
-only on matched hardware and software.
+official evaluators, and compare aggregate scores with `data/*.csv`. For
+multi-seed rows, compute each metric within each seed, then take the
+arithmetic mean of the three results. The main-table DiT2.4B and proxy
+GenEval scores use the GPU evaluator. DiT9.8B retains the archived CPU
+GenEval scores, as does the right panel of Figure 1.
+
+## 8. Reproduce the timing protocol
+
+Measure wall-clock seconds per image over synchronized batch-1 generation
+calls, starting after tokenization and stopping before image decoding.
+Include the text-model forward pass and full denoising with any active CFG
+and both Loop Guidance prediction paths. Exclude checkpoint loading and file
+writing. Use seed 42 and warm up with the first five GenEval prompts.
+Run the first 16 GenEval prompts followed by the first 16 DPG-Bench prompts
+in the released order. Repeat this 32-prompt sequence three times for
+96 timed calls per setting.
+
+Use eager execution for the paper timings. Sparse timing uses cached
+deterministic mask and index routing with full K/V recomputed at each
+replay. Scale-RAE rounds the selected-token count to the nearest integer.
+The RAEv2 proxy rounds up over the joint image and condition sequence.
+Match precision and device placement within each comparison:
+
+| Model | H100 GPUs | Precision | Matmul TF32 | cuDNN TF32 |
+|---|---:|---|---|---|
+| Scale-RAE DiT2.4B | 1 | FP32 | Off | On |
+| Scale-RAE DiT9.8B | 2 | FP32 | On | On |
+| RAEv2 SigLIP2-B proxy | 1 | BF16 sampler autocast | On | On |
+
+DiT9.8B uses separate devices for the text model and diffusion head.
+Other legacy ablations use their original timing batches.

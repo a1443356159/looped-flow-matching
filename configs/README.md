@@ -21,6 +21,6 @@ sparse guided run must supply `loop_guidance_weight` explicitly. PixArt-alpha
 and FLUX.2 report and expose Dense Token Loop only, with optional Loop Guidance.
 
 Use `scripts/resolve_config.py` rather than editing a preset in place. The
-resolver accepts overrides for outer steps, `K`, `lambda_loop`, active sampling
+resolver accepts overrides for the image seed, outer steps, `K`, `lambda_loop`, active sampling
 interval, layer range, Dense/Sparse selection, Loop Guidance, and sparse routing,
 then prints the complete record that should accompany a custom run.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 import torch
 
@@ -31,13 +32,22 @@ def score_to_topk_mask(
     score: torch.Tensor,
     ratio: float,
     candidate_mask: torch.Tensor | None = None,
+    *,
+    round_count: Callable[[float], int] = math.ceil,
 ) -> torch.Tensor:
     """Convert per-token scores to a [batch, tokens, 1] top-k boolean mask."""
-    candidates = (
-        torch.ones_like(score, dtype=torch.bool)
-        if candidate_mask is None
-        else candidate_mask.squeeze(-1).to(device=score.device, dtype=torch.bool)
-    )
+    if candidate_mask is None:
+        out = torch.zeros_like(score, dtype=torch.bool)
+        tokens = score.shape[1]
+        if ratio <= 0.0 or tokens == 0:
+            return out.unsqueeze(-1)
+        count = tokens if ratio >= 1.0 else max(1, min(tokens, round_count(tokens * ratio)))
+        for batch_index in range(score.shape[0]):
+            selected = score[batch_index].contiguous().topk(count).indices
+            out[batch_index].scatter_(0, selected, True)
+        return out.unsqueeze(-1)
+
+    candidates = candidate_mask.squeeze(-1).to(device=score.device, dtype=torch.bool)
     out = torch.zeros_like(candidates, dtype=torch.bool)
     if ratio <= 0.0:
         return out.unsqueeze(-1)
@@ -52,7 +62,7 @@ def score_to_topk_mask(
                 1,
                 min(
                     int(candidate_indices.numel()),
-                    int(math.ceil(candidate_indices.numel() * float(ratio))),
+                    round_count(candidate_indices.numel() * float(ratio)),
                 ),
             )
         )
@@ -66,6 +76,8 @@ def score_to_row_topk_mask(
     score: torch.Tensor,
     ratio: float,
     candidate_mask: torch.Tensor | None = None,
+    *,
+    round_count: Callable[[float], int] = math.ceil,
 ) -> torch.Tensor:
     """Select top-k tokens independently per latent row when token count is square."""
     candidates = (
@@ -76,7 +88,7 @@ def score_to_row_topk_mask(
     tokens = score.shape[1]
     width = int(tokens**0.5)
     if width * width != tokens:
-        return score_to_topk_mask(score, ratio, candidate_mask)
+        return score_to_topk_mask(score, ratio, candidate_mask, round_count=round_count)
     out = torch.zeros_like(candidates, dtype=torch.bool)
     if ratio <= 0.0:
         return out.unsqueeze(-1)
@@ -93,7 +105,7 @@ def score_to_row_topk_mask(
                     1,
                     min(
                         int(candidate_indices.numel()),
-                        int(math.ceil(candidate_indices.numel() * float(ratio))),
+                        round_count(candidate_indices.numel() * float(ratio)),
                     ),
                 )
             )

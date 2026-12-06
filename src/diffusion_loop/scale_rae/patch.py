@@ -7,7 +7,7 @@ import torch
 from ..loop_config import LoopConfig
 from ..loop_stats import LoopStats
 from ..loop_strategies import OPERATORS, calls_per_loop
-from ..token_loop import sparse_loop_call_count, sparse_token_loop
+from ..token_loop import loop_step, sparse_loop_call_count, sparse_token_loop
 from ..token_selection import random_score, score_to_row_topk_mask, score_to_topk_mask
 
 
@@ -138,22 +138,26 @@ def _selector_mask(
         return score_to_topk_mask(
             random_score(hidden_states, config.selector_seed, block_index, step_index, "random"),
             ratio,
+            round_count=round,
         )
     if config.selector == "condition_aware":
         score = _adaln_condition_score(block, hidden_states, args, kwargs)
         if score is None:
             score = random_score(hidden_states, config.selector_seed, block_index, step_index, "condition_aware")
-        return score_to_topk_mask(score, ratio)
+        return score_to_topk_mask(score, ratio, round_count=round)
     if config.selector == "attention_aware":
         score = _attention_output_score(block, hidden_states, args, kwargs)
         if score is None:
             score = random_score(hidden_states, config.selector_seed, block_index, step_index, "attention_aware")
-        return score_to_row_topk_mask(score, ratio)
+        return score_to_row_topk_mask(score, ratio, round_count=round)
     raise ValueError(f"unknown selector: {config.selector!r}")
 
 
 def _mask_to_indices(mask: torch.Tensor) -> torch.Tensor:
     """Convert a [batch,tokens,1] mask to selected-query indices."""
+    cached = getattr(mask, "_sparse_route_indices", None)
+    if cached is not None:
+        return cached
     selected = mask.squeeze(-1).to(dtype=torch.bool)
     counts = selected.sum(dim=1)
     if counts.numel() == 0 or int(counts.min().item()) <= 0:
@@ -163,6 +167,38 @@ def _mask_to_indices(mask: torch.Tensor) -> torch.Tensor:
     if selected.shape[0] == 1:
         return selected[0].nonzero(as_tuple=False).flatten().unsqueeze(0)
     return selected.to(dtype=torch.int64).topk(k=int(counts[0].item()), dim=1).indices
+
+
+def _sparse_route(block, config, hidden_states, args, kwargs, block_index, step_index):
+    """Cache only deterministic masks and indices for random routing."""
+    key = (
+        hidden_states.shape[:2], hidden_states.device, torch.get_default_dtype(),
+        torch.is_inference_mode_enabled(), config.selector_seed, config.selector_ratio,
+        block_index, step_index,
+    )
+    cache = None
+    if config.selector == "random":
+        cache = getattr(block, "_sparse_route_cache", None)
+        if cache is None:
+            cache = block._sparse_route_cache = {}
+        if key in cache:
+            return cache[key]
+
+    selected = _selector_mask(block, config, hidden_states, args, kwargs, block_index, step_index)
+    complement = ~selected
+    full = selected | complement
+    selected_indices = _mask_to_indices(selected)
+    selected._sparse_route_indices = selected_indices
+    full._sparse_route_indices = _mask_to_indices(full)
+    route = (
+        {"selected": selected, "complement": complement, "all": full},
+        selected_indices.numel(),
+    )
+    if cache is not None:
+        if len(cache) >= 256:
+            cache.clear()
+        cache[key] = route
+    return route
 
 
 def _gather_tokens(x: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
@@ -369,20 +405,17 @@ def _sparse_selected_query_fullkv_loop(
     hidden_states: torch.Tensor,
     args,
     kwargs,
-    selected_mask: torch.Tensor,
-    complement_mask: torch.Tensor,
+    masks: dict[str, torch.Tensor],
     *,
     operator: str,
     step_size: float,
     num_loops: int,
 ) -> torch.Tensor:
     """Run Sparse Token Loop with selected-query/full-KV attention."""
-    masks = {
-        "selected": selected_mask.to(device=hidden_states.device, dtype=torch.bool),
-        "complement": complement_mask.to(device=hidden_states.device, dtype=torch.bool),
-    }
-    masks["all"] = masks["selected"] | masks["complement"]
-    prepared_context = _prepare_selected_query_fullkv_context(block, hidden_states, args, kwargs, masks)
+    fresh_queries = {name: masks[name] for name in ("all", "selected")}
+    prepared_context = _prepare_selected_query_fullkv_context(
+        block, hidden_states, args, kwargs, fresh_queries
+    )
 
     def selected_forward(state, group: str):
         mask = masks[group]
@@ -395,14 +428,24 @@ def _sparse_selected_query_fullkv_loop(
         fallback = fallback_block(state, *args, **kwargs)
         return torch.where(mask, fallback, state)
 
-    return sparse_token_loop(
-        selected_forward,
-        hidden_states,
-        masks,
-        operator=operator,
-        step_size=step_size,
-        num_loops=num_loops,
-    )
+    if num_loops == 1:
+        return sparse_token_loop(
+            selected_forward, hidden_states, masks, operator=operator,
+            step_size=step_size, num_loops=num_loops,
+        )
+
+    # Keep the native Scale-RAE arithmetic order, including rounding of the
+    # first split residual before the remaining selected-token updates.
+    first = loop_step(selected_forward, hidden_states, "all", step_size, operator)
+    delta = first - hidden_states
+    zeros = torch.zeros_like(hidden_states)
+    selected_delta = torch.where(masks["selected"], delta, zeros)
+    complement_delta = torch.where(masks["complement"], delta.detach(), zeros)
+    state = hidden_states + selected_delta + complement_delta
+    for _ in range(1, num_loops):
+        state = loop_step(selected_forward, state, "selected", step_size, operator)
+        state = torch.where(masks["complement"], state + complement_delta, state)
+    return state
 
 
 def _validate_window_indices(config: LoopConfig, depth: int) -> list[int]:
@@ -599,29 +642,30 @@ def apply_scale_rae_loop_patch(model, config: LoopConfig) -> LoopStats:
                 stats.extra_block_calls += actual_calls - 1
                 return operator(_original, hidden_states, args, kwargs, k_t, lambda_value)
 
-            mask = _selector_mask(_block, config, hidden_states, args, kwargs, _block_index, step_index)
             if config.token_operator == "sparse":
                 stats.active_block_invocations += 1
                 actual_calls = sparse_loop_call_count(config.operator, k_t)
                 stats.actual_block_calls += actual_calls
                 stats.extra_block_calls += actual_calls - 1
-                complement_mask = ~mask.to(dtype=torch.bool)
+                masks, selected_count = _sparse_route(
+                    _block, config, hidden_states, args, kwargs, _block_index, step_index,
+                )
                 looped = _sparse_selected_query_fullkv_loop(
                     _block,
                     _original,
                     hidden_states,
                     args,
                     kwargs,
-                    mask,
-                    complement_mask,
+                    masks,
                     operator=config.operator,
                     step_size=lambda_value,
                     num_loops=k_t,
                 )
                 stats.sparse_observations += 1
-                stats.sparse_selected_tokens += int(mask.sum().item())
-                stats.sparse_complement_tokens += int(complement_mask.sum().item())
-                stats.sparse_total_tokens += int(mask.numel())
+                token_count = masks["all"].numel()
+                stats.sparse_selected_tokens += selected_count
+                stats.sparse_complement_tokens += token_count - selected_count
+                stats.sparse_total_tokens += token_count
                 return looped
 
             raise ValueError(f"unknown token_operator: {config.token_operator!r}")
@@ -641,6 +685,8 @@ def restore_scale_rae_loop_patch(model) -> None:
         if original is not None:
             block.forward = original
             del block._scale_rae_original_forward
+        if hasattr(block, "_sparse_route_cache"):
+            del block._sparse_route_cache
     for attr in (
         "_scale_rae_loop_config",
         "_scale_rae_loop_stats",

@@ -51,6 +51,7 @@ Every runtime parameter requested by the paper protocol is exposed both in
 | Paper quantity | JSON field | CLI override |
 |---|---|---|
 | Outer sampler steps `N` | `generation.num_inference_steps` | `--outer-steps` |
+| Image-generation seed | `generation.seed` | `--seed` |
 | Loop count `K` | `num_loops` | `--loop-count` |
 | Total loop strength `lambda_loop` | `lambda_value` | `--lambda-loop` |
 | Loop-active sampling interval | `start_frac`, `end_frac` | `--loop-active START END` |
@@ -69,7 +70,7 @@ custom setting from being mistaken for a reported result.
 
 ```text
 configs/       Exact reported presets and backend capability declarations
-data/          Aggregate paper table values only
+data/          Revised tables, per-seed aggregates, and Figure 1 data
 examples/      Scale-RAE and RAEv2 public-loader integration hooks
 prompts/       Exact GenEval, DPG-Bench, and GenEval2 generation snapshots
 requirements/ Backend-specific inference dependencies
@@ -98,6 +99,11 @@ python scripts/resolve_config.py \
 See `python scripts/resolve_config.py --help` for all overrides. The end-to-end
 prompt-plan, batch-generation, evaluator-export, and score-aggregation commands
 are in `REPRODUCE.md`.
+
+The revised main tables average seeds 42, 43, and 44 for DiT2.4B and the
+615M RAEv2 proxy. DiT9.8B uses seed 42. The archived ablations retain their
+single-seed scores. Table 1, Table 2, and Figure 1 use matched generation-call
+latency. See [the data guide](data/README.md) for all reporting details.
 
 ## Citation
 

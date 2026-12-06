@@ -8,7 +8,7 @@ import torch.nn.functional as F
 from ..loop_config import LoopConfig
 from ..loop_stats import LoopStats
 from ..loop_strategies import OPERATORS, calls_per_loop
-from ..token_loop import sparse_loop_call_count, sparse_token_loop
+from ..token_loop import sparse_loop_call_count, sparse_token_loop, loop_step
 from ..token_selection import random_score, score_to_topk_mask
 
 
@@ -90,6 +90,9 @@ def _run_window_once(
 
 
 def _mask_to_indices(mask: torch.Tensor) -> torch.Tensor:
+    cached = getattr(mask, "_raev2_route_indices", None)
+    if cached is not None:
+        return cached
     selected = mask.squeeze(-1).to(dtype=torch.bool)
     counts = selected.sum(dim=1)
     if counts.numel() == 0 or int(counts.min().item()) <= 0:
@@ -120,7 +123,7 @@ def _scatter_tokens(
     if base.shape[0] == 1:
         output[0].index_copy_(0, indices[0], selected[0])
         return output
-    return output.scatter(
+    return output.scatter_(
         1, indices.unsqueeze(-1).expand(-1, -1, base.shape[-1]), selected
     )
 
@@ -214,7 +217,7 @@ def _selected_image_forward(
     return _scatter_tokens(hidden_states, indices, selected_hidden)
 
 
-def _token_masks(
+def _token_masks_uncached(
     backbone,
     config: LoopConfig,
     hidden_states: torch.Tensor,
@@ -272,6 +275,48 @@ def _token_masks(
     return selected, complement
 
 
+def _token_masks(backbone, config, hidden_states, block_index, step_index):
+    # Masks depend only on metadata and a dedicated seeded RNG. Keep the
+    # original selector (including ceil rounding and joint token domains).
+    image_tokens = int(getattr(getattr(backbone, "s_embedder", None), "num_patches", 0))
+    key = (tuple(hidden_states.shape[:2]), hidden_states.device,
+           torch.get_default_dtype(), torch.is_inference_mode_enabled(),
+           image_tokens, config.token_domain, config.selector,
+           int(config.selector_seed), float(config.selector_ratio),
+           int(block_index), int(step_index))
+    block = resolve_raev2_blocks(backbone)[block_index]
+    cache = getattr(block, "_raev2_sparse_route_cache", None)
+    if cache is None:
+        cache = block._raev2_sparse_route_cache = {}
+    if key not in cache:
+        if len(cache) >= 256:
+            cache.clear()
+        selected, complement = _token_masks_uncached(backbone, config, hidden_states, block_index, step_index)
+        full = selected | complement
+        # Both partitions are nonempty and disjoint by construction in the
+        # original selector. Only selected/all are used as fresh queries.
+        for mask in (selected, full):
+            mask._raev2_route_indices = _mask_to_indices(mask)
+        count = selected._raev2_route_indices.numel()
+        total = full._raev2_route_indices.numel()
+        selected._raev2_route_count = count
+        complement._raev2_route_count = total - count
+        selected._raev2_route_partition = {"complement": complement, "all": full}
+        cache[key] = (selected, complement)
+    return cache[key]
+
+
+def _route_count(mask):
+    cached = getattr(mask, "_raev2_route_count", None)
+    return int(mask.sum().item()) if cached is None else cached
+
+
+def clear_raev2_route_caches(model):
+    for block in resolve_raev2_blocks(resolve_raev2_backbone(model)):
+        if hasattr(block, "_raev2_sparse_route_cache"):
+            delattr(block, "_raev2_sparse_route_cache")
+
+
 def _run_sparse_token_loop(
     *,
     block,
@@ -285,11 +330,15 @@ def _run_sparse_token_loop(
     k_t: int,
     lambda_value: float,
 ) -> torch.Tensor:
-    masks = {
-        "selected": selected_mask.to(device=hidden_states.device, dtype=torch.bool),
-        "complement": complement_mask.to(device=hidden_states.device, dtype=torch.bool),
-    }
-    masks["all"] = masks["selected"] | masks["complement"]
+    partition = getattr(selected_mask, "_raev2_route_partition", None)
+    if partition is not None:
+        masks = {"selected": selected_mask, **partition}
+    else:
+        masks = {
+            "selected": selected_mask.to(device=hidden_states.device, dtype=torch.bool),
+            "complement": complement_mask.to(device=hidden_states.device, dtype=torch.bool),
+        }
+        masks["all"] = masks["selected"] | masks["complement"]
 
     def selected_forward(state: torch.Tensor, group: str) -> torch.Tensor:
         mask = masks[group]
@@ -298,6 +347,19 @@ def _run_sparse_token_loop(
             return selected
         fallback = original_forward(state, *args, **kwargs)
         return torch.where(mask, fallback, state)
+
+    if partition is not None and config.operator == "euler" and k_t >= 1:
+        # Same recurrence as sparse_token_loop; the cached partitions were
+        # validated at construction, so avoid repeating GPU any() readbacks.
+        first = loop_step(selected_forward, hidden_states, "all", lambda_value, config.operator)
+        cached_complement_step = torch.where(
+            complement_mask, (first - hidden_states).detach(), torch.zeros_like(hidden_states),
+        )
+        state = first
+        for _ in range(1, int(k_t)):
+            selected_updated = loop_step(selected_forward, state, "selected", lambda_value, config.operator)
+            state = torch.where(complement_mask, state + cached_complement_step, selected_updated)
+        return state
 
     return sparse_token_loop(
         selected_forward,
@@ -500,10 +562,10 @@ def apply_raev2_loop_patch(model, config: LoopConfig) -> LoopStats:
                     int(step_index),
                 )
                 stats.sparse_observations += 1
-                stats.sparse_selected_tokens += int(selected_mask.sum().item())
-                stats.sparse_complement_tokens += int(complement_mask.sum().item())
+                stats.sparse_selected_tokens += _route_count(selected_mask)
+                stats.sparse_complement_tokens += _route_count(complement_mask)
                 stats.sparse_total_tokens += int(
-                    selected_mask.sum().item() + complement_mask.sum().item()
+                    _route_count(selected_mask) + _route_count(complement_mask)
                 )
                 actual_calls = sparse_loop_call_count(config.operator, k_t)
                 stats.actual_block_calls += actual_calls

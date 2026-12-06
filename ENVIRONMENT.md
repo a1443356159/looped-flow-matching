@@ -7,9 +7,10 @@ RAE-SigLIP2-B proxy, and PixArt-alpha environment used Python 3.10 and PyTorch
 and Diffusers 0.39.0.dev0 at commit
 `bd2c91958881b777260eedb1c3d61d01c03e800f`. Scale-RAE checkpoints and their
 diffusion heads remain FP32; the RAE proxy and PixArt-alpha use BF16 autocast;
-FLUX.2 uses BF16 compute with 4-bit weights and model CPU offload. TF32 is
-enabled for CUDA/cuDNN matrix multiplication, with high float32 matmul
-precision.
+FLUX.2 uses BF16 compute with 4-bit weights and model CPU offload.
+The timing configs enable cuDNN TF32 for both Scale-RAE models and the
+proxy. CUDA matmul TF32 is off (`highest`) for DiT2.4B and on (`high`)
+for DiT9.8B and the proxy.
 
 Create the small, backend-neutral environment first:
 

@@ -1,0 +1,10 @@
+outer_schedule_steps,loop_count,method,actual_euler_updates,first_loop_layer,last_loop_layer,loop_strength,loop_start,loop_end,selector,selection_ratio,seed,geneval,dpg_bench,time_seconds
+15,1,Baseline,15,,,,,,,,42,0.4418,0.7645,0.8346
+20,1,Baseline,20,,,,,,,,42,0.4579,0.7654,1.0486
+25,1,Baseline,25,,,,,,,,42,0.4471,0.7656,1.2826
+35,1,Baseline,35,,,,,,,,42,0.4770,0.7673,1.7320
+50,1,Baseline,49,,,,,,,,42,0.4742,0.7738,2.3401
+10,8,Dense,10,12,19,1.0,0.0,0.5,,,42,0.4817,0.7765,0.9928
+15,4,Dense,15,12,19,1.0,0.0,0.5,,,42,0.4966,0.7886,1.1037
+25,4,Dense,25,12,19,1.0,0.0,0.5,,,42,0.5113,0.7942,1.7189
+25,4,Sparse,25,12,19,1.0,0.0,0.5,random,0.7,42,0.5082,0.7893,1.6071

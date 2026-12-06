@@ -1,8 +1,8 @@
 ablation,setting,loop_calls,geneval,dpg_bench,time_seconds
-outer_sampling_steps,15,,0.4418,0.7645,0.8562
-outer_sampling_steps,25,,0.4471,0.7656,1.3054
-outer_sampling_steps,35,,0.4770,0.7673,1.7575
-outer_sampling_steps,50,,0.4742,0.7738,2.4032
+outer_sampling_steps,15,,0.4418,0.7645,0.8346
+outer_sampling_steps,25,,0.4471,0.7656,1.2826
+outer_sampling_steps,35,,0.4770,0.7673,1.7320
+outer_sampling_steps,50,,0.4742,0.7738,2.3401
 sampling_progress,w/o Loop,0,0.4471,0.7656,1.3054
 sampling_progress,0-20%,5,0.5082,0.7942,1.6416
 sampling_progress,20-40%,5,0.5099,0.7914,1.6408

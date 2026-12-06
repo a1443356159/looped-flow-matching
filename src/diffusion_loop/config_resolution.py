@@ -97,6 +97,7 @@ def resolve_run_config(
     token_loop: TokenLoopChoice,
     loop_guidance: bool = False,
     outer_steps: int | None = None,
+    seed: int | None = None,
     num_loops: int | None = None,
     lambda_loop: float | None = None,
     loop_active: tuple[float, float] | None = None,
@@ -129,6 +130,11 @@ def resolve_run_config(
             raise ValueError("outer_steps must be an integer >= 1")
         generation["num_inference_steps"] = outer_steps
         overrides["outer_steps"] = outer_steps
+    if seed is not None:
+        if not _is_plain_int(seed) or not 0 <= seed < 2**64:
+            raise ValueError("seed must be an unsigned 64-bit integer")
+        generation["seed"] = seed
+        overrides["seed"] = seed
 
     loop_override_values = (
         num_loops,

@@ -26,6 +26,11 @@ def add_runtime_config_arguments(parser: argparse.ArgumentParser) -> None:
         help="Override generation.num_inference_steps (outer sampler steps N).",
     )
     parser.add_argument(
+        "--seed",
+        type=int,
+        help="Override the image-generation seed.",
+    )
+    parser.add_argument(
         "--loop-count",
         "--num-loops",
         dest="num_loops",
@@ -85,6 +90,7 @@ def resolve_from_args(payload: dict[str, Any], args: argparse.Namespace):
         token_loop=args.token_loop,
         loop_guidance=args.loop_guidance,
         outer_steps=args.outer_steps,
+        seed=args.seed,
         num_loops=args.num_loops,
         lambda_loop=args.lambda_loop,
         loop_active=tuple(args.loop_active) if args.loop_active is not None else None,

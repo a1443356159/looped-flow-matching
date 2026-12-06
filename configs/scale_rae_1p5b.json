@@ -3,6 +3,7 @@
   "backend": "scale_rae",
   "model": {
     "repository": "nyu-visionx/Scale-RAE-Qwen1.5B_DiT2.4B",
+    "revision": "4acb95128e7cd50fd5730e5e8127abb07fe334b9",
     "weights_included": false
   },
   "generation": {
@@ -11,7 +12,8 @@
     "dtype": "float32",
     "num_inference_steps": 25,
     "seed": 42,
-    "model_guidance": 1.0
+    "model_guidance": 1.0,
+    "allow_tf32": false
   },
   "capabilities": {
     "token_loops": ["dense", "sparse"],
@@ -33,7 +35,7 @@
     },
     "sparse_token_loop": {
       "enabled": true,
-      "block_indices": [12, 13, 14, 15, 16, 17, 18, 19],
+      "block_indices": [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
       "operator": "euler",
       "num_loops": 4,
       "lambda_value": 1.0,
